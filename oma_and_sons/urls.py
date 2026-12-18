@@ -20,6 +20,7 @@ def api_root(request):
             'orders': '/orders/ or /api/orders/',
             'payments': '/payments/ or /api/payments/',
             'accounts': '/accounts/ or /api/accounts/',
+            'whatsapp_orders': '/whatsapp-orders/ or /api/whatsapp-orders/',
         }
     })
 
@@ -34,6 +35,7 @@ urlpatterns = [
     path('products/', include('products.urls')),
     path('orders/', include('orders.urls')),
     path('payments/', include('payments.urls')),
+    path('whatsapp-orders/', include('whatsapp_orders.urls')),
 
     # Prefixed API routes (/api/...) for React frontend standard conventions
     path('api/', api_root, name='api-index'),
@@ -42,6 +44,7 @@ urlpatterns = [
     path('api/products/', include('products.urls')),
     path('api/orders/', include('orders.urls')),
     path('api/payments/', include('payments.urls')),
+    path('api/whatsapp-orders/', include('whatsapp_orders.urls')),
 ]
 
 if settings.DEBUG:

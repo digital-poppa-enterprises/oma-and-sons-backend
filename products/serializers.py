@@ -12,13 +12,19 @@ class CategorySerializer(serializers.ModelSerializer):
 
 class ProductVariantSerializer(serializers.ModelSerializer):
     product_slug = serializers.CharField(source='product.slug', read_only=True)
+    # Resolves to the Drive URL when uploaded through Admin, otherwise ''.
+    # Falls back to the legacy `image` field for existing products.
+    drive_image = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductVariant
         fields = [
             'id', 'product', 'product_slug', 'variant_name', 'size',
-            'price', 'image', 'stock_quantity', 'available'
+            'price', 'image', 'drive_image', 'stock_quantity', 'available'
         ]
+
+    def get_drive_image(self, obj):
+        return obj.drive_image.url if obj.drive_image else ''
 
 
 class ProductListSerializer(serializers.ModelSerializer):

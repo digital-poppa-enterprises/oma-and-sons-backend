@@ -417,3 +417,238 @@ The repository includes `verify_api.py` for a broader API smoke test against see
 ```powershell
 python verify_api.py
 ```
+
+---
+
+## WhatsApp orders and Google Drive product images (static storefront additions)
+
+This section documents two additions made to support the separate plain-HTML
+storefront (`oma-static/`, hosted on GitHub Pages), alongside the React
+storefront this backend was originally built for. Nothing in the sections
+above was changed by these additions — the React integration, payments,
+accounts, cart, and products apps behave exactly as documented above.
+
+### Why a separate `whatsapp_orders` app
+
+The static storefront's cart lives in the browser (`localStorage`) and its
+checkout opens WhatsApp with a pre-filled message instead of using the
+existing Paystack/Flutterwave flow. To give the business a server-side
+record of these WhatsApp orders, a **new, separate** Django app named
+`whatsapp_orders` was added.
+
+It is a separate app — not folded into the existing `orders` app — for two
+concrete reasons:
+
+1. **Naming/label collision.** A WhatsApp-order proposal (see
+   `oma-django-additions/orders/` in the project root, kept for reference)
+   was also named `orders`. Installing it as-is would collide with this
+   backend's existing `orders` app (same Python module name, same Django
+   app label, same migration numbering `0001_initial`). Renaming it to
+   `whatsapp_orders` avoids this entirely.
+2. **Routing collision.** The existing `orders/urls.py` ends with a
+   catch-all route, `path('<str:order_number>/', OrderDetailView.as_view())`,
+   used for customer order lookups like `/api/orders/OS-2611-000123/`.
+   Adding a sibling path such as `orders/whatsapp/` under the same prefix
+   risks being captured by that catch-all depending on route ordering. A
+   dedicated URL prefix — `/api/whatsapp-orders/` — avoids the collision
+   with zero ambiguity, with no change to the existing `orders/urls.py`.
+
+The existing `Order`, `OrderItem`, `PromoCode`, and `Payment` models, their
+migrations, views, and the Paystack/Flutterwave flow are **completely
+unmodified**.
+
+### What `whatsapp_orders` does
+
+`POST /api/whatsapp-orders/` (also at `/whatsapp-orders/` without the `/api`
+prefix, matching this backend's existing dual-routing convention) records a
+**pending** order. It does not require authentication (the static storefront
+supports guest checkout) and does not decrement stock or mark anything as
+paid. The business reviews these in Django Admin under "WhatsApp Orders"
+and manually updates the `status` field to `PAID` after receiving payment
+over WhatsApp.
+
+Request body:
+```json
+{
+  "order_reference": "WA-20261210-ABCD",
+  "delivery_method": "standard",
+  "total_amount": "17500.00",
+  "items": [
+    {
+      "product_slug": "classic-oxford-shoes",
+      "variant_id": 7,
+      "name": "Classic Oxford Shoes",
+      "variant": "Size 42",
+      "price": "7500.00",
+      "quantity": 1,
+      "line_total": "7500.00"
+    }
+  ]
+}
+```
+
+Validation performed server-side:
+- Each item's `line_total` must equal `price × quantity` (±₦0.01 tolerance).
+- `total_amount` must be within the item sum and item sum + ₦5,000 (the
+  maximum delivery fee), catching obvious tampering or frontend bugs.
+- `order_reference`, if it collides with an existing one, is silently
+  replaced with a freshly generated reference — this models the real race
+  condition where two requests might pass a client-side check simultaneously.
+- A genuine database uniqueness collision on `order_reference` triggers
+  exactly one retry with a new reference. The whole order + its items are
+  created inside `transaction.atomic()`, so a failure partway through never
+  leaves an order with missing items.
+- Any other `IntegrityError` (e.g. a malformed item) is **not** retried —
+  it is logged and returns a generic `500` with no internal details exposed.
+- The endpoint is rate-limited to 20 requests/hour per IP
+  (`REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['whatsapp_order']`).
+
+**Known limitation:** submitted prices are not cross-checked against
+`ProductVariant.price`, because `whatsapp_orders` intentionally does not
+import the `products` app (keeping the two apps decoupled). If this
+validation becomes necessary, `whatsapp_orders/serializers.py` documents
+the exact query to add — note the real field name on `ProductVariant` is
+`available`, not `is_available`.
+
+### Frontend → backend sequence (important: order matters)
+
+1. Customer clicks "Proceed to Checkout" on `cart.html`.
+2. `proceedToWhatsApp()` in `js/app.js` generates the reference client-side
+   and calls `window.open()` **synchronously**, inside the click handler,
+   with no feature-flag string (neither `noopener` nor `noreferrer` — both
+   cause some browsers to return `null` even on a successful open, which
+   would make popup-blocked detection unreliable; the opener relationship is
+   severed manually instead via `newWin.opener = null`).
+3. Only once the tab is confirmed open does the cart get cleared.
+4. `tryRecordOrder()` then fires a background `POST` to
+   `/api/whatsapp-orders/` — **after** WhatsApp has already opened. This
+   backend response is never used to replace the reference already shown to
+   the customer in the WhatsApp message.
+5. If the popup was blocked, the cart is preserved and a fallback link is
+   shown; the backend call only fires if/when the customer clicks that link,
+   using `fetch(..., { keepalive: true })` so the request can complete even
+   if the browser is about to navigate away.
+6. No notice in the storefront ever claims the order was "confirmed" or that
+   payment was received — only that WhatsApp opened with the message
+   pre-filled, and that the customer should tap Send.
+
+### Google Drive product images
+
+`ProductVariant.image` (the existing `CharField`) is **left completely
+untouched** — every existing product record and every existing API field
+continues to work exactly as before.
+
+A new, optional field was added: `ProductVariant.drive_image`, an
+`ImageField` backed by `gdrive_storage.storage.GoogleDriveStorage`. When an
+admin uploads an image through Django Admin into this new field, it is
+uploaded to a configured Google Drive folder via a service account, made
+public (if `GDRIVE_PUBLIC_SHARE=true`), and the Drive file ID is stored in
+the database. `Product.primary_image` now checks `drive_image` first and
+falls back to the legacy `image` string field — so products that have not
+been re-uploaded keep displaying exactly as before.
+
+`ProductVariantSerializer` now also exposes `drive_image` (the resolved
+Drive URL, or `''` if not set) alongside the existing `image` field — no
+existing field was renamed or removed.
+
+#### Why Google Drive rather than converting `image` to an `ImageField`
+
+Converting the existing `CharField` in place would require a data migration
+for every existing product row and would risk breaking any code that reads
+`variant.image` as a plain string. Adding a second, optional field is fully
+backward-compatible and lets products be migrated to Drive storage one at a
+time, by simply re-uploading through Admin, with no forced cutover.
+
+#### Required environment variables
+
+```
+GDRIVE_SERVICE_ACCOUNT_JSON  = <entire contents of the service-account JSON key>
+GDRIVE_FOLDER_ID             = <Google Drive folder ID to upload into>
+GDRIVE_PUBLIC_SHARE           = true
+```
+
+Never commit the service-account JSON key to the repository. Set it as an
+environment variable in the Vercel project dashboard (or `.env.local`,
+already gitignored, for local development).
+
+#### Google Cloud / Drive setup
+
+1. Create (or reuse) a project at console.cloud.google.com.
+2. Enable the **Google Drive API** for that project.
+3. Create a **Service Account**, then create and download a JSON key for it.
+4. In Google Drive, create a folder for product images.
+5. Share that folder with the service account's email address (found in
+   the JSON key as `client_email`), with **Editor** permission.
+6. Copy the folder's ID from its Drive URL
+   (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
+7. Set the three environment variables above using that folder ID and the
+   full JSON key contents.
+
+#### Vercel / deployment notes
+
+- Vercel's serverless filesystem is ephemeral — `GoogleDriveStorage._save()`
+  never writes to local disk; it uploads directly to Drive and stores only
+  the returned file ID in the database. This is safe on Vercel.
+- `Pillow` is required because Django's `ImageField` uses it for image
+  validation; it has been added to `requirements.txt`.
+- `google-api-python-client` and `google-auth` have been added to
+  `requirements.txt` for the Drive API client.
+- If `GDRIVE_SERVICE_ACCOUNT_JSON` is unset, any attempt to save a new
+  `drive_image` raises a clear `RuntimeError` naming the missing variable —
+  it does not silently fail or save a broken reference. Existing products
+  that only use the legacy `image` field are completely unaffected either
+  way.
+
+### Testing
+
+Executed in this sandbox using a real Django environment (SQLite) —
+**not merely source-code pattern matching**:
+
+```bash
+cd oma_and_sons-main
+pip install -r requirements.txt
+export DEBUG=True SECRET_KEY=... ALLOWED_HOSTS=localhost,127.0.0.1
+python manage.py migrate
+python manage.py test                         # full regression suite
+python manage.py test whatsapp_orders         # new WhatsApp order tests only
+python manage.py test products.tests_gdrive   # new Google Drive tests only
+```
+
+Results obtained when this integration was built (see the implementation
+report for the full breakdown): **71 tests total, 70 executed, 1 skipped
+(requires live Google Drive credentials), 0 failed.** This includes every
+pre-existing test in `accounts`, `cart`, `products`, `orders`, and
+`payments` — confirming nothing already working was broken.
+
+A second test, `LiveGoogleDriveIntegrationTest`, performs a genuine
+end-to-end upload against a real Drive folder. It is gated behind
+`GDRIVE_LIVE_TEST=true` plus real credentials and is **never** run by the
+plain `python manage.py test` command:
+
+```bash
+export GDRIVE_LIVE_TEST=true
+export GDRIVE_SERVICE_ACCOUNT_JSON="$(cat path/to/service-account-key.json)"
+export GDRIVE_FOLDER_ID=<your-real-folder-id>
+python manage.py test products.tests_gdrive.LiveGoogleDriveIntegrationTest
+```
+
+This was **not executed** as part of this delivery — no real Google Cloud
+project or credentials were available in the sandbox.
+
+### Remaining manual steps before this goes live
+
+1. Create the Google Cloud project, service account, and Drive folder as
+   described above, and set the three `GDRIVE_*` environment variables in
+   the Vercel dashboard.
+2. Add the GitHub Pages domain (e.g.
+   `https://digital-poppa-enterprises.github.io`) to the
+   `CORS_ALLOWED_ORIGINS` environment variable, alongside the existing React
+   frontend's origin.
+3. Deploy, then run `python manage.py migrate` in the Vercel/production
+   environment to apply `whatsapp_orders.0001_initial` and
+   `products.0003_productvariant_drive_image`.
+4. Manually verify one real product-image upload through Django Admin
+   using real Drive credentials, and confirm the resulting URL renders in
+   the static storefront.
+5. Manually test the full WhatsApp checkout flow from `oma-static/cart.html`
+   against the deployed backend, including the popup-blocked fallback path.

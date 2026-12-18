@@ -1,6 +1,8 @@
 from django.db import models
 from django.utils.text import slugify
 
+from gdrive_storage.storage import GoogleDriveStorage
+
 
 class Category(models.Model):
     name = models.CharField(max_length=150, unique=True)
@@ -51,7 +53,14 @@ class Product(models.Model):
     @property
     def primary_image(self):
         first_variant = self.variants.first()
-        return first_variant.image if first_variant else ''
+        if not first_variant:
+            return ''
+        # Prefer the Google Drive image when a variant has one uploaded.
+        # Falls back to the legacy string field for existing products that
+        # have not yet been re-uploaded through Django Admin.
+        if first_variant.drive_image:
+            return first_variant.drive_image.url
+        return first_variant.image
 
     @property
     def primary_variant(self):
@@ -67,7 +76,13 @@ class ProductVariant(models.Model):
     variant_name = models.CharField(max_length=150, default='Standard')  # e.g., "Matte Black", "Deep Slate"
     size = models.CharField(max_length=100, blank=True, default='')  # e.g., "1.7L", "Size 42", "Large"
     price = models.DecimalField(max_digits=12, decimal_places=2)
-    image = models.CharField(max_length=500, blank=True, default='')  # URL or asset path
+    image = models.CharField(max_length=500, blank=True, default='')  # URL or asset path (legacy)
+    drive_image = models.ImageField(
+        upload_to='products/',
+        storage=GoogleDriveStorage(),
+        blank=True,
+        null=True,
+    )  # Uploaded through Django Admin, stored in Google Drive. Preferred over `image` when present.
     stock_quantity = models.PositiveIntegerField(default=10)
     available = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

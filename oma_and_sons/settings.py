@@ -57,6 +57,8 @@ INSTALLED_APPS = [
     'products',
     'orders',
     'payments',
+    'whatsapp_orders',
+    'gdrive_storage',
 ]
 
 MIDDLEWARE = [
@@ -207,6 +209,9 @@ REST_FRAMEWORK = {
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
     ],
+    'DEFAULT_THROTTLE_RATES': {
+        'whatsapp_order': '20/hour',
+    },
 }
 
 # Custom User Model
@@ -223,3 +228,10 @@ FLUTTERWAVE_SECRET_HASH = os.environ.get('FLUTTERWAVE_SECRET_HASH', os.environ.g
 
 # Default Frontend Callback / Redirect URL for customer checkout return
 PAYMENT_CALLBACK_URL = os.environ.get('PAYMENT_CALLBACK_URL', 'http://localhost:5173/checkout/verify')
+
+# GOOGLE DRIVE PRODUCT IMAGE STORAGE CONFIGURATION
+# Used by gdrive_storage.storage.GoogleDriveStorage, attached to
+# ProductVariant.drive_image.  See README for Google Cloud setup steps.
+GDRIVE_SERVICE_ACCOUNT_JSON = os.environ.get('GDRIVE_SERVICE_ACCOUNT_JSON', '')
+GDRIVE_FOLDER_ID            = os.environ.get('GDRIVE_FOLDER_ID', '')
+GDRIVE_PUBLIC_SHARE         = os.environ.get('GDRIVE_PUBLIC_SHARE', 'true')
